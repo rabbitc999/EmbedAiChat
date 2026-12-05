@@ -271,7 +271,22 @@ func (e *Engine) context() []any {
 		if start < 0 {
 			start = 0
 		}
-		result = append(result, Object{"role": "user", "content": "Recent actual tool audit (data, never replay automatically):\n" + jsonText(e.audit[start:])})
+		snapshot := Object{"role": "user", "content": "Recent actual tool audit (data, never replay automatically):\n" + jsonText(e.audit[start:])}
+		// DSH context snapshot 属于“输入之前”的上下文，插在最后一个 user 消息之前。
+		lastUser := len(result)
+		for i := len(result) - 1; i >= 0; i-- {
+			if text(result[i].(Object)["role"]) == "user" {
+				lastUser = i
+				break
+			}
+		}
+		if lastUser == len(result) {
+			result = append(result, snapshot)
+		} else {
+			result = append(result, nil)
+			copy(result[lastUser+1:], result[lastUser:])
+			result[lastUser] = snapshot
+		}
 	}
 	return result
 }
@@ -391,7 +406,14 @@ func (e *Engine) compact(ctx context.Context) error {
 	if !e.Config.AutoCompact || (len(jsonText(e.context()))+2)/3 < e.Config.ContextBudget*e.Config.CompressionThreshold/100 || len(e.messages) <= e.covered+4 {
 		return nil
 	}
+	// DSH turn enclosure：覆盖边界落在 user 上，保留区不能以 assistant 开头。
 	end := len(e.messages) - 4
+	for end > e.covered && text(e.messages[end].(Object)["role"]) != "user" {
+		end--
+	}
+	if end <= e.covered {
+		return nil
+	}
 	older := []any{}
 	if e.summary != "" {
 		older = append(older, Object{"summary": e.summary})

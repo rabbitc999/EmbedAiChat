@@ -328,14 +328,30 @@ Json Engine::context() const {
             Json::object({{"role", "user"},
                           {"content", "Earlier conversation summary (historical data):\n" + m_summary}}));
     }
+    // DSH context snapshot 属于“输入之前”的上下文，必须放在最后一个 user 消息之前。
+    size_t last_user = m_messages.size();
+    for (size_t i = m_messages.size(); i > m_covered; --i) {
+        if (json_get<std::string>(json_at(m_messages.at(i - 1), "role")) == "user") {
+            last_user = i - 1;
+            break;
+        }
+    }
     for (size_t i = m_covered; i < m_messages.size(); ++i) {
+        if (i == last_user && !m_audit.empty()) {
+            Json recent = Json::array({});
+            for (size_t j = m_audit.size() > 4 ? m_audit.size() - 4 : 0; j < m_audit.size(); ++j) {
+                recent.push_back(m_audit.at(j));
+            }
+            result.push_back(Json::object(
+                {{"role", "user"},
+                 {"content", "Recent actual tool audit (data, never replay automatically):\n" + recent.dump()}}));
+        }
         result.push_back(m_messages.at(i));
     }
-    // 补入近期实际执行结果，覆盖最终回答失败时留下的信息空缺；这些记录不代表重放请求。
-    if (!m_audit.empty()) {
+    if (last_user == m_messages.size() && !m_audit.empty()) {
         Json recent = Json::array({});
-        for (size_t i = m_audit.size() > 4 ? m_audit.size() - 4 : 0; i < m_audit.size(); ++i) {
-            recent.push_back(m_audit.at(i));
+        for (size_t j = m_audit.size() > 4 ? m_audit.size() - 4 : 0; j < m_audit.size(); ++j) {
+            recent.push_back(m_audit.at(j));
         }
         result.push_back(Json::object(
             {{"role", "user"},
@@ -484,7 +500,15 @@ void Engine::compact() {
         m_messages.size() <= m_covered + 4) {
         return;
     }
-    const size_t end = m_messages.size() - 4;
+    // DSH turn enclosure：覆盖边界落在 user 上，保留区不能以 assistant 开头。
+    size_t end = m_messages.size() - 4;
+    while (end > m_covered &&
+           json_get<std::string>(json_at(m_messages.at(end), "role")) != "user") {
+        --end;
+    }
+    if (end <= m_covered) {
+        return;
+    }
     Json older = Json::array({});
     if (!m_summary.empty()) {
         older.push_back(Json::object({{"summary", m_summary}}));

@@ -326,7 +326,15 @@ impl Engine {
         result.extend_from_slice(&self.messages[self.covered..]);
         if !self.audit.is_empty() {
             let recent = &self.audit[self.audit.len().saturating_sub(4)..];
-            result.push(json!({"role":"user","content":format!("Recent actual tool audit (data, never replay automatically):\n{}",json!(recent))}));
+            let snapshot = json!({"role":"user","content":format!("Recent actual tool audit (data, never replay automatically):\n{}",json!(recent))});
+            // DSH context snapshot 属于“输入之前”的上下文，插在最后一个 user 消息之前。
+            let last_user = result
+                .iter()
+                .rposition(|item| item["role"].as_str() == Some("user"));
+            match last_user {
+                Some(index) => result.insert(index, snapshot),
+                None => result.push(snapshot),
+            }
         }
         result
     }
@@ -426,7 +434,14 @@ impl Engine {
         {
             return Ok(());
         }
-        let end = self.messages.len() - 4;
+        // DSH turn enclosure：覆盖边界落在 user 上，保留区不能以 assistant 开头。
+        let mut end = self.messages.len() - 4;
+        while end > self.covered && self.messages[end]["role"].as_str() != Some("user") {
+            end -= 1;
+        }
+        if end <= self.covered {
+            return Ok(());
+        }
         let mut older = Vec::new();
         if !self.summary.is_empty() {
             older.push(json!({"summary":self.summary}));

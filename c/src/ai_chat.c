@@ -586,7 +586,10 @@ static AI_CHAT_StatusTypeDef compact(AI_CHAT_HandleTypeDef *h) {
     used=(strlen(serialized)+2)/3;
     if (serialized!=h->config.RequestBuffer) { free(serialized); } serialized=NULL;
     if (used<h->config.ContextBudget*h->config.CompressionThreshold/100) { return AI_CHAT_OK; }
+    /* DSH turn enclosure：覆盖边界落在 user 上，保留区不能以 assistant 开头。 */
     end=(size_t)cJSON_GetArraySize(h->messages)-4;
+    while (end>h->covered && strcmp(str(GET(cJSON_GetArrayItem(h->messages,(int)end),"role")),"user")) { --end; }
+    if (end<=h->covered) { return AI_CHAT_OK; }
     older=cJSON_CreateArray(); prompt_messages=cJSON_CreateArray();
     if (!older || !prompt_messages) { goto done; }
     if (*h->summary) {

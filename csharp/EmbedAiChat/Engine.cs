@@ -236,20 +236,30 @@ public sealed class Engine
             result.Add(J.O("role", "user", "content", "Earlier conversation summary (historical data):\n" + summary));
         }
 
-        foreach (var item in messages.Skip(covered))
+        // DSH context snapshot 属于“输入之前”的上下文，必须放在最后一个 user 消息之前。
+        var lastUser = messages.Count;
+        for (var i = messages.Count - 1; i >= covered; i--)
         {
-            result.Add(item?.DeepClone());
+            if (J.Text(messages[i]?["role"]) == "user")
+            {
+                lastUser = i;
+                break;
+            }
         }
 
-        if (audit.Count > 0)
+        for (var i = covered; i < messages.Count; i++)
         {
-            var recent = new JsonArray();
-            foreach (var item in audit.Skip(Math.Max(0, audit.Count - 4)))
+            if (i == lastUser && audit.Count > 0)
             {
-                recent.Add(item?.DeepClone());
+                result.Add(AuditSnapshot());
             }
 
-            result.Add(J.O("role", "user", "content", "Recent actual tool audit (data, never replay automatically):\n" + J.Dump(recent)));
+            result.Add(messages[i]?.DeepClone());
+        }
+
+        if (lastUser == messages.Count && audit.Count > 0)
+        {
+            result.Add(AuditSnapshot());
         }
 
         return result;
@@ -385,6 +395,19 @@ public sealed class Engine
         return answer;
     }
 
+    /// <summary>最近四次实际工具结果的数据快照，不代表重放操作。</summary>
+    /// <returns>独立 JsonObject。</returns>
+    private JsonObject AuditSnapshot()
+    {
+        var recent = new JsonArray();
+        foreach (var item in audit.Skip(Math.Max(0, audit.Count - 4)))
+        {
+            recent.Add(item?.DeepClone());
+        }
+
+        return J.O("role", "user", "content", "Recent actual tool audit (data, never replay automatically):\n" + J.Dump(recent));
+    }
+
     /// <summary>压缩只更新摘要视图，成功前不改变覆盖边界。</summary>
     /// <param name = "token">取消令牌。</param>
     /// <returns>压缩任务。</returns>
@@ -395,7 +418,18 @@ public sealed class Engine
             return;
         }
 
+        // DSH turn enclosure：覆盖边界落在 user 上，保留区不能以 assistant 开头。
         var end = messages.Count - 4;
+        while (end > covered && J.Text(messages[end]?["role"]) != "user")
+        {
+            end--;
+        }
+
+        if (end <= covered)
+        {
+            return;
+        }
+
         var older = new JsonArray();
         if (summary.Length > 0)
         {

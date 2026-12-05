@@ -869,21 +869,22 @@ public final class EmbedAiChat {
                 "content",
                 "Earlier conversation summary (historical data):\n" + summary));
       }
+      // DSH context snapshot 属于“输入之前”的上下文，必须放在最后一个 user 消息之前。
+      int lastUser = messages.size();
+      for (int i = messages.size() - 1; i >= covered; i--) {
+        if ("user".equals(text(messages.get(i).getAsJsonObject(), "role", ""))) {
+          lastUser = i;
+          break;
+        }
+      }
       for (int i = covered; i < messages.size(); i++) {
+        if (i == lastUser && !audit.isEmpty()) {
+          result.add(auditSnapshot());
+        }
         result.add(messages.get(i));
       }
-      // 近期实际结果随下一轮上下文传入，帮助模型识别最终回答失败前已经完成的操作。
-      if (!audit.isEmpty()) {
-        JsonArray recent = new JsonArray();
-        for (int i = Math.max(0, audit.size() - 4); i < audit.size(); i++) {
-          recent.add(audit.get(i));
-        }
-        result.add(
-            object(
-                "role",
-                "user",
-                "content",
-                "Recent actual tool audit (data, never replay automatically):\n" + recent));
+      if (lastUser == messages.size() && !audit.isEmpty()) {
+        result.add(auditSnapshot());
       }
       return result;
     }
@@ -1033,6 +1034,19 @@ public final class EmbedAiChat {
       return answer;
     }
 
+    /** 最近四次实际工具结果的数据快照，不代表重放操作。 */
+    private JsonObject auditSnapshot() {
+      JsonArray recent = new JsonArray();
+      for (int i = Math.max(0, audit.size() - 4); i < audit.size(); i++) {
+        recent.add(audit.get(i));
+      }
+      return object(
+          "role",
+          "user",
+          "content",
+          "Recent actual tool audit (data, never replay automatically):\n" + recent);
+    }
+
     // 压缩只更新摘要视图，原始对话仍保存在归档；近期四条消息保持原样。
     /**
      * 需要时摘要较早消息，保留最近四条原文及完整历史。
@@ -1043,7 +1057,14 @@ public final class EmbedAiChat {
       if (!config.autoCompact || estimate(context()) < config.contextBudget * config.compressionThreshold / 100 || messages.size() <= covered + 4) {
         return;
       }
+      // DSH turn enclosure：覆盖边界落在 user 上，保留区不能以 assistant 开头。
       int end = messages.size() - 4;
+      while (end > covered && !"user".equals(text(messages.get(end).getAsJsonObject(), "role", ""))) {
+        end--;
+      }
+      if (end <= covered) {
+        return;
+      }
       JsonArray older = new JsonArray();
       if (!summary.isEmpty()) {
         older.add(object("summary", summary));

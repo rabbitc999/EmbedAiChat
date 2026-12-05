@@ -63,6 +63,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+def content_text(message):
+    """取 OpenAI 字符串或 Anthropic 文本块中的可读文本，用于跨语言断言。"""
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text")
+    return ""
+
+
 class TokenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -81,7 +91,8 @@ class TokenTests(unittest.TestCase):
             history, saved, config = [directory / name for name in ("history.json", "saved.json", "config.json")]
             repeats = settings.pop("history_repeats", 60)
             send_count = settings.pop("send_count", 1)
-            archive = {"version": 1, "messages": [{"role": "user" if i % 2 == 0 else "assistant", "content": "history " * repeats} for i in range(12)], "summary": "", "covered": 0, "audit": []}
+            audit = settings.pop("audit", [])
+            archive = {"version": 1, "messages": [{"role": "user" if i % 2 == 0 else "assistant", "content": "history " * repeats} for i in range(12)], "summary": "", "covered": 0, "audit": audit}
             history.write_text(json.dumps(archive), encoding="utf-8")
             cfg = {"provider": provider, "base_url": f"http://127.0.0.1:{self.server.server_port}/v1", "model": "fixture", "context_budget": 4000, "max_tokens": 317}
             cfg.update(settings)
@@ -101,7 +112,7 @@ class TokenTests(unittest.TestCase):
                         self.assertFalse(result.stderr, result.stderr)
                         self.assertEqual(saved["messages"][:12], original["messages"])
                         self.assertEqual(len(saved["messages"]), 14)
-                        self.assertEqual(saved["covered"], 9 if compressed else 0)
+                        self.assertEqual(saved["covered"], 8 if compressed else 0)
                         self.assertEqual(len(requests), 2 if compressed else 1)
                         self.assertTrue(all(body["max_tokens"] == 317 for body in requests))
                         if compressed:
@@ -129,7 +140,34 @@ class TokenTests(unittest.TestCase):
                     self.assertIn("Prioritize current goals", json.dumps(requests[2]["messages"]))
                     self.assertEqual(saved["messages"][:12], original["messages"])
                     self.assertEqual(len(saved["messages"]), 16)
-                    self.assertEqual(saved["covered"], 11)
+                    self.assertEqual(saved["covered"], 10)
+
+    def test_compaction_stays_on_turn_boundary(self):
+        """DSH turn enclosure：覆盖边界必须是 user，保留视图不能以 assistant 开头。"""
+        for language in COMMANDS:
+            for provider in ("openai", "anthropic"):
+                with self.subTest(language=language, provider=provider):
+                    result, _, saved, requests = self.run_case(language, provider, compression_threshold=40)
+                    self.assertFalse(result.stderr, result.stderr)
+                    self.assertGreater(saved["covered"], 0)
+                    self.assertEqual(saved["messages"][saved["covered"]]["role"], "user")
+                    messages = requests[-1]["messages"]
+                    first_history = next((m for m in messages if m.get("role") != "system"), None)
+                    self.assertIsNotNone(first_history, messages)
+                    self.assertEqual(first_history["role"], "user", messages)
+
+    def test_context_snapshot_before_current_user(self):
+        """DSH context snapshot 在输入之前，不能把工具审计放在当前用户消息之后。"""
+        audit = [{"name": "host_set_value", "arguments": "{}", "result": {"ok": True, "result": {"value": 1}}}]
+        for language in COMMANDS:
+            for provider in ("openai", "anthropic"):
+                with self.subTest(language=language, provider=provider):
+                    result, _, _, requests = self.run_case(language, provider, history_repeats=1, audit=audit)
+                    self.assertFalse(result.stderr, result.stderr)
+                    body = requests[0]
+                    messages = body["messages"]
+                    self.assertEqual(content_text(messages[-1]), "hello")
+                    self.assertIn("tool audit", str(body).lower(), body)
 
     def test_invalid_limits_send_no_http_request(self):
         for language in COMMANDS:
